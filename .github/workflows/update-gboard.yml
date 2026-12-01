@@ -1,0 +1,138 @@
+name: Update GboardWu prebuilt
+
+on:
+  schedule:
+    - cron: "17 */3 * * *" # every 3 hours
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Replace the APK even if the signing certificate changed"
+        type: boolean
+        default: false
+  repository_dispatch:
+    types: [morphe-release]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-gboard
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: murikbmx/morphe-module
+  ASSET_PATTERN: '^gboard-wu-v.*-arm64-v8a\.apk$'
+  APK_PATH: prebuilts/GboardWu.apk
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find GboardWu asset in latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$SOURCE_REPO/releases/latest" > release.json
+          tag=$(jq -r .tag_name release.json)
+          asset=$(jq -c --arg re "$ASSET_PATTERN" \
+            '[.assets[] | select(.name | test($re))] | first // empty' release.json)
+          if [ -z "$asset" ]; then
+            echo "::warning::Release $tag has no asset matching $ASSET_PATTERN"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          name=$(jq -r .name <<<"$asset")
+          url=$(jq -r .browser_download_url <<<"$asset")
+          digest=$(jq -r '.digest // "" | sub("^sha256:"; "")' <<<"$asset")
+          version=$(sed -E 's/^gboard-wu-v(.*)-release-arm64-v8a\.apk$/\1/' <<<"$name")
+          patches=$(jq -r .body release.json \
+            | grep -oE 'Gboard-patches/patches-[0-9][0-9A-Za-z.+-]*\.mpp' \
+            | head -n1 | sed -E 's/.*patches-(.*)\.mpp/\1/' || true)
+          current=$(sha256sum "$APK_PATH" | cut -d' ' -f1)
+          echo "Release $tag: $name (sha256 ${digest:-unknown}), current $current"
+          {
+            echo "found=true"
+            echo "tag=$tag"
+            echo "name=$name"
+            echo "url=$url"
+            echo "digest=$digest"
+            echo "version=$version"
+            echo "patches=$patches"
+            echo "current=$current"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download APK
+        id: download
+        if: steps.release.outputs.found == 'true' && steps.release.outputs.digest != steps.release.outputs.current
+        env:
+          URL: ${{ steps.release.outputs.url }}
+          DIGEST: ${{ steps.release.outputs.digest }}
+          CURRENT: ${{ steps.release.outputs.current }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 -o new.apk "$URL"
+          sum=$(sha256sum new.apk | cut -d' ' -f1)
+          if [ -n "$DIGEST" ] && [ "$sum" != "$DIGEST" ]; then
+            echo "::error::Checksum mismatch: got $sum, expected $DIGEST"
+            exit 1
+          fi
+          size=$(stat -c %s new.apk)
+          if [ "$size" -ge 100000000 ]; then
+            echo "::error::APK is $size bytes, over GitHub's 100 MB file limit"
+            exit 1
+          fi
+          if [ "$sum" = "$CURRENT" ]; then
+            echo "APK unchanged"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify package and signing certificate
+        if: steps.download.outputs.changed == 'true'
+        env:
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n1)"
+          pkg=$("$bt/aapt2" dump packagename new.apk)
+          echo "Package: $pkg"
+          if [ "$pkg" != "dev.jason.com.google.android.inputmethod.latin" ]; then
+            echo "::error::Unexpected package name $pkg"
+            exit 1
+          fi
+          cert() { "$bt/apksigner" verify --print-certs "$1" | grep -m1 'certificate SHA-256 digest' | awk '{print $NF}'; }
+          old=$(cert "$APK_PATH")
+          new=$(cert new.apk)
+          echo "Old cert: $old"
+          echo "New cert: $new"
+          if [ "$old" != "$new" ] && [ "$FORCE" != "true" ]; then
+            echo "::error::Signing certificate changed; installed updates would break. Re-run manually with force=true to accept it."
+            exit 1
+          fi
+
+      - name: Commit and push
+        if: steps.download.outputs.changed == 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+          PATCHES: ${{ steps.release.outputs.patches }}
+        run: |
+          set -euo pipefail
+          mv new.apk "$APK_PATH"
+          if [ -n "$VERSION" ]; then
+            sed -i -E "s/^Gboard [^ ]+ \(arm64-v8a\)/Gboard ${VERSION} (arm64-v8a)/" README.md
+          fi
+          if [ -n "$PATCHES" ]; then
+            sed -i -E "s/Gboard Patches v[0-9][0-9A-Za-z.+-]*/Gboard Patches v${PATCHES}/" README.md
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$APK_PATH" README.md
+          git commit -m "Update GboardWu ${VERSION} prebuilt${PATCHES:+ (Gboard Patches v$PATCHES)}" \
+            -m "From $SOURCE_REPO release $TAG."
+          git push
