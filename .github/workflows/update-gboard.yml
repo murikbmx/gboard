@@ -21,7 +21,7 @@ concurrency:
 
 env:
   SOURCE_REPO: murikbmx/morphe-module
-  ASSET_PATTERN: '^gboard-wu-v.*-arm64-v8a\.apk$'
+  ASSET_PATTERN: '^gboard-wu-v.*-arm64-v8a(-[0-9][0-9A-Za-z.+-]*)?\.apk$'
   APK_PATH: prebuilts/GboardWu.apk
 
 jobs:
@@ -48,7 +48,7 @@ jobs:
           name=$(jq -r .name <<<"$asset")
           url=$(jq -r .browser_download_url <<<"$asset")
           digest=$(jq -r '.digest // "" | sub("^sha256:"; "")' <<<"$asset")
-          version=$(sed -E 's/^gboard-wu-v(.*)-release-arm64-v8a\.apk$/\1/' <<<"$name")
+          version=$(sed -E 's/^gboard-wu-v(.*)-release-arm64-v8a(-.*)?\.apk$/\1/' <<<"$name")
           patches=$(jq -r .body release.json \
             | grep -oE 'Gboard-patches/patches-[0-9][0-9A-Za-z.+-]*\.mpp' \
             | head -n1 | sed -E 's/.*patches-(.*)\.mpp/\1/' || true)
