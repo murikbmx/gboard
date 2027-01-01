@@ -1,6 +1,6 @@
 # GboardWu prebuilt for LineageOS
 
-Gboard 18.8.3.1022711984 (arm64-v8a) with Gboard Patches v5.3.0,
+Gboard 18.8.3.1022711984 (arm64-v8a) with Gboard Patches v5.4.0,
 package `dev.jason.com.google.android.inputmethod.latin`.
 
 Installed as a regular (non-privileged) presigned app in `/product/app`,
